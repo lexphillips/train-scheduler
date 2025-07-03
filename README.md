@@ -1,93 +1,255 @@
-# a3
+# a3 - Train Scheduler
+**Assignment Description**: [LINK](https://gitlab.csc.uvic.ca/courses/2025051/CSC360_COSI/course_code/course_notes/-/blob/main/Assignment-Specs/Assignment-3/README.md?ref_type=heads)
 
+## Design Considerations
 
+- **Thread Roles and Locking Responsibilities**:
+  - LTS requires a single queue lock (`access_mutex`), the current train’s `mutex` during thread creation and insertion, and `status_mutex` to update `has_trains` and signal STS.
+  - STS requires:
+    - `access_mutex` to read from both queues
+    - Each selected train’s `mutex` to coordinate signaling and completion
+    - `status_mutex` to check and wait on `has_trains` via `loaded_cond` when queues are temporarily empty
 
-## Getting started
+- **Train Thread Lifecycle and Reaping**:
+  - Train threads are created dynamically once their `load_time` is reached.
+  - Each train thread immediately blocks on its own `cond` variable until scheduled.
+  - Train threads are batch-reaped using `pthread_join()` at the end of the simulation.
+    - **Future Extension**: Introduce a reaping thread that joins trains asynchronously once `train->has_crossed == 1`. This requires an additional mutex to isolate `has_crossed` updates from LTS and STS.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+- **Condition Variable and Mutex Encapsulation**:
+  - Each train owns its own `cond` and `mutex` for reliable, race-free access.
+  - Predicate guards are used around all `pthread_cond_wait()` calls to prevent spurious wakeup errors.
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- **Priority Queue Synchronization**:
+  - Both Eastbound and Westbound queues share a single `access_mutex` to avoid deadlocks from acquiring multiple independent locks.
+  - LTS locks only when inserting trains into queues; STS locks when evaluating and popping from both queues.
 
-## Add your files
+- **Simulated Clock and Tick Timing**:
+  - LTS manages a global simulation clock incremented every 10ms via `nanosleep` wrapper, satisfying the assignment's 0.1s variance accuracy requirement.
+  - Train `load_time` and `crossing_time` are interpreted in 10ms simulation ticks.
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+- **Static Train Selection Strategy**:
+  - `get_priority()` uses static variables `last_direction` and `westbound_count` (accessed only by STS) to enforce alternating fairness and prevent Eastbound starvation.
 
+- **Prioritization Policy**:
+  Trains are scheduled using the following hierarchy:
+
+    |Order|Description|Handled In|  
+    |---|---|---|
+    |1st| High-priority before low-priority| get_priority |
+    |2nd| Earlier `load_time` before later| heapify_up/down |
+    |3rd| Lower `id` (input order) as final tiebreaker | heapify_up/down |
+
+- **Modular Thread Argument Passing**:
+  - All threads receive arguments via packed structs (e.g., `queues_t`, `lts_args_t`) rather than relying on global state. This promotes encapsulation and thread safety.
+
+- **Static Memory Model**:
+  - All data structures are statically sized (e.g., `train_list`, `heap[MAX_TRAINS]`) with no dynamic allocation.
+  - Reduces complexity and ensures bounded memory usage within the MAX_TRAINS limit.
+  - **Future Extension**: Dynamic allocation for continiuous scheduling.
+
+## Objects
+
+- **direction_t**:
+    - `WEST`: 0
+    - `EAST`: 1
+
+- **priority_t**:
+    - `LOW`: 0
+    - `HIGH`: 1
+
+- **train_t**:
+    - `int` `id`: Train ID based on input file order.
+    - `direction_t` `heading`: Direction of travel.
+    - `priority_t` `priority`: Priority level of train.
+    - `int` `load_time`: Number of 10ms ticks to load the train.
+    - `int` `crossing_time`: Number of 10ms ticks to cross the track.
+    - `pthread_t` `thread`: Thread associated with the train.
+    - `pthread_mutex_t` `mutex`: Protects the train’s condition variable and flags.
+    - `pthread_cond_t` `cond`: Condition variable signaled by STS when train is scheduled.
+    - `int` `is_scheduled`: Flag set when train is authorized to cross.
+    - `int` `thread_started`: Flag set when thread has been created and train is in a queue.
+    - `int` `has_crossed`: Flag set when train signals STS that it has crossed
+
+- **train_list_t**:
+    - `train_t` `trains[MAX_TRAINS]`: Array of all train structs.
+    - `int` `count`: Number of trains currently in the list.
+
+- **priority_queue_t**:
+    - `train_t` `*heap[MAX_TRAINS]`: Array of train pointers that define a min heap.
+    - `int` `size`: Number of trains in the priority queue.
+- **queues_t**:
+    - `priority_queue_t` `*wb`: westbound queue
+    - `priority_queue_t` `*eb`: eastbound queue
+    - `pthread_mutex_t` `access_mutex`: Gives access rights to both queues
+    - `pthread_mutex_t` `status_mutex`: allow status to be changed
+    - `int` `has_trains`: flag for trains in queue
+    - `pthread_cond_t` `loaded_cond`: condition variable for queue loaded status
+- **lts_args_t**:
+    - `train_list_t` `*train_list`: Array of train structs
+    - `queues_t` `*queues`: stuct containing East/Westbound queues
+    
+
+## High-level Control Flow
+
+```c
+parse_input_file();
+initialize_queues();
+pthread_create(&LTS_tid, NULL, lts_thread_routine, &lts_args);
+pthread_create(&STS_tid, NULL, sts_thread_routine, &queues);
+pthread_join(LTS_tid, NULL);
+pthread_join(STS_tid, NULL);
+join_all_trains();
 ```
-cd existing_repo
-git remote add origin https://gitlab.csc.uvic.ca/courses/2025051/CSC360_COSI/assignments/lexph/a3.git
-git branch -M main
-git push -uf origin main
+
+## Thread Logic
+
+### LTS Thread
+```c
+void *lts_thread_routine(void *arg) {
+    lts_args_t *args = (lts_args_t*)arg;
+    train_list_t *train_list = args->train_list;
+    queues_t *queues = args->queues;
+
+    int train_clock = 0;
+    int trains_loaded = 0;
+
+    while (trains_loaded < train_list.count) {
+        for (int i = 0; i < train_list.count; i++) {
+            train_t *train = &train_list->trains[i];
+            // TODO: continue to next iteration if train->thread_started == 1
+            // TODO: lock train mutex
+            if (!train->thread_started && train_clock >= train->load_time) {
+                int status = pthread_create(&train->thread, NULL, train_thread_routine, train);
+                // TODO: error handle thread creation
+                train->thread_started = 1;
+                // TODO: lock shared queue mutex
+                enqueue(train, &queues)
+                // TODO: signal sts that trains available.
+                // TODO: unlock shared queue mutex
+                // TODO: unlock train mutex
+                trains_loaded++;
+            }else {
+                // TODO: unlock train mutex
+            }
+        }
+        sleep_ms(10);
+        train_clock++;
+    }
+}
 ```
 
-## Integrate with your tools
+### STS Thread
+```c
+void *sts_thread_routine(void *arg) {
+    queues_t *queues = (queues_t *)arg;
+    int trains_completed = 0;
 
-- [ ] [Set up project integrations](https://gitlab.csc.uvic.ca/courses/2025051/CSC360_COSI/assignments/lexph/a3/-/settings/integrations)
+    while (trains_completed < train_list.count) {
+        // TODO: wait until lts signals trains available, validate signal
+        // TODO: lock shared queue mutex;
+        train_t *train = get_priority(&queues);
+        // TODO: unlock shared queue mutex;
+        if (train != NULL) {
+            // TODO: lock train mutex
+            train->is_scheduled = 1;
+            pthread_cond_signal(&train->cond);
+            // TODO: wait until train signals completion, validate signal
+            // TODO: unlock train mutex
+            
+            trains_completed++;
+        }else {
+            sleep_ms(1);
+        }
+        
+    }
+}
+```
 
-## Collaborate with your team
+```c
+void *train_thread_routine(void *arg) {
+    train_t train = (train_t*) arg;
+    // TODO: lock train mutex
+    while(!train->is_scheduled) {
+        // TODO: cond_wait: OS blocks thread, waits for cond
+    // TODO: unlock train mutex
+    // TODO: else: simulate crossing, sleep for crossing_time
+    // TODO: signal train completed
+    return
+    }
+}
+```
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```c
+train_t get_priority(priority_queue_t *westbound_queue, priority_queue_t *eastbound_queue) {
+    // Static variables: Only STS thread accesses -> thread safe
+    static direction_t last_direction = EAST // Initial direction -> westbound priority
+    static int westbound_count = 0;
 
-## Test and Deploy
+    train_t *wb_train = (westbound_queue->size > 0) ? peek(westbound_queue) : NULL;
+    train_t *eb_train = (eastbound_queue->size > 0) ? peek(eastbound_queue) : NULL;
+    train_t * p_train = NULL; // priority train
+    
+    // No trains available
+    if(wb_train == NULL && eb_train == NULL)
+        return NULL;
 
-Use the built-in continuous integration in GitLab.
+    // Avoid starvation
+    if(westbound_count >= 2) {
+        westbound_count = 0;
+        // Try prioritize eastbound train if available
+        p_train = (eastbound_queue->size > 0) ? eb_train : wb_train;
+    } else {
+        // Case 1: one train avaiable
+        if(wb_train != NULL && eb_train == NULL) p_train = wb_train;
+        if(wb_train == NULL && eb_train != NULL) p_train = eb_train;
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+        
+        if(wb_train != NULL && eb_train != NULL) {
+            // Case 2: Both trains available - different priorities
+            if(wb_train->priority == HIGH && eb_train->priority == LOW) 
+                p_train = wb_train;
+            else if(wb_train->priority == LOW && eb_train->priority == HIGH) 
+                p_train = eb_train;
 
-***
+            // Case 3: Same Priorities - tie breaker with opposite to last heading.
+            else p_train = (last_direction == WEST) ? eb_train : wb_train;
+        }
+    }
+    
+    if(p_train->id == peek(westbound_queue)->id) {
+        westbound_count++;
+        last_direction = WEST;
+        return dequeue(westbound_queue);
+    }else if(p_train->id == peek(eastbound_queue)->id) {
+        westbound_count = 0;
+        last_direction = EAST;
+        return dequeue(eastbound_queue);
+    } else {
+        exit(1);
+    }
+}
+```
 
-# Editing this README
+## Function Responsibilities
+Main:
+- `parse_input_file()`: Parses input and initializes train structs.
+- `initialize_queues()`: Sets up both direction queues and their mutexes.
+- `lts_thread_fn()`: Simulates clock and inserts ready trains into queues.
+- `sts_thread_fn()`: Schedules trains fairly and signals them.
+- `train_thread_fn()`: Waits for signal, simulates crossing, and notifies STS.
+- `join_all_trains()`: Joins any train threads started during simulation.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+Priority Queue:
+- `heapify_up()`: Bubble up newly added leaf
+- `heapify_down()`: Bubble down recently swapped leaf to root
+- `swap(x, y)`: Swap two values at indexes
+- `enqueue()`: Add a new element to the queue
+- `dequeue()`: Remove first element from the queue 
+- `peek()`: Look at first element 
 
-## Suggestions for a good README
+    **Prioritize by**: load_time -> train ID
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+Utilities:
+- `sleep_ms()`: nanosleep wrapper for ms
 
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
