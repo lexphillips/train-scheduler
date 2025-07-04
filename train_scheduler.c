@@ -5,6 +5,8 @@
 #include <ctype.h>
 #include "train.h"
 #include "utils.h"
+#include "queue.h"
+#include "thread_routines.h"
 
 
 train_list_t *parse_input_file(FILE *file, train_list_t *train_list) {
@@ -69,6 +71,8 @@ train_list_t *parse_input_file(FILE *file, train_list_t *train_list) {
 
 
 
+
+
 int main(int argc, char *argv[]) {
     if(argc < 2) {
         fprintf(stderr, "Usage: %s <input_file>\n", argv[0]);
@@ -84,9 +88,45 @@ int main(int argc, char *argv[]) {
     train_list_t train_list;
     bool valid_parse = parse_input_file(file, &train_list);
     if(valid_parse) {
-        print_train_list(&train_list);
+        queues_t queues;
+        initialize_queues(&queues);
+        // lts_args_t lts_args = {
+        //     .train_list = &train_list,
+        //     .queues = &queues
+        // };
+        int count = 0;
+        while(count < train_list.count) {
+            if(train_list.trains[count].heading == WEST)
+                enqueue(&queues.westbound, &train_list.trains[count]);
+            else
+                enqueue(&queues.eastbound, &train_list.trains[count]);
+            count++;
+        }
+        printf("Test peek: %d\n", queues.westbound.heap[0]->id);
+
+        printf("Test get_priority: %d\n", get_priority(&queues)->id);
+
+        printf("Westbound queue = {%d", queues.westbound.heap[0]->id);
+            for(int i = 1; i<queues.westbound.size; i++) printf(", %d", queues.westbound.heap[i]->id);
+            printf("}\n");
+        while(dequeue(&queues.westbound)) {
+            printf("Westbound queue = {%d", queues.westbound.heap[0]->id);
+            for(int i = 1; i<queues.westbound.size; i++) printf(", %d", queues.westbound.heap[i]->id);
+            printf("}\n");
+        }
+
+        printf("Eastbound queue = {%d", queues.eastbound.heap[0]->id);
+            for(int i = 1; i<queues.eastbound.size; i++) printf(", %d", queues.eastbound.heap[i]->id);
+            printf("}\n");
+        while(dequeue(&queues.eastbound)) {   
+            printf("Eastbound queue = {%d", queues.eastbound.heap[0]->id);
+            for(int i = 1; i<queues.eastbound.size; i++) printf(", %d", queues.eastbound.heap[i]->id);
+            printf("}\n");
+        }
+
+        
+
         /** TODO: 
-         *  initialize_queues();
          *  pthread_create(&LTS_tid, NULL, lts_thread_routine, &lts_args);
          *  pthread_create(&STS_tid, NULL, sts_thread_routine, &queues);
          *  pthread_join(LTS_tid, NULL);
