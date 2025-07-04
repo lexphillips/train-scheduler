@@ -67,9 +67,9 @@
     - `pthread_t` `thread`: Thread associated with the train.
     - `pthread_mutex_t` `mutex`: Protects the train’s condition variable and flags.
     - `pthread_cond_t` `cond`: Condition variable signaled by STS when train is scheduled.
-    - `int` `is_scheduled`: Flag set when train is authorized to cross.
-    - `int` `thread_started`: Flag set when thread has been created and train is in a queue.
-    - `int` `has_crossed`: Flag set when train signals STS that it has crossed
+    - `bool` `is_scheduled`: Flag set when train is authorized to cross.
+    - `bool` `is_threaded`: Flag set when thread has been created and train is in a queue.
+    - `bool` `has_crossed`: Flag set when train signals STS that it has crossed
 
 - **train_list_t**:
     - `train_t` `trains[MAX_TRAINS]`: Array of all train structs.
@@ -117,12 +117,12 @@ void *lts_thread_routine(void *arg) {
     while (trains_loaded < train_list.count) {
         for (int i = 0; i < train_list.count; i++) {
             train_t *train = &train_list->trains[i];
-            // TODO: continue to next iteration if train->thread_started == 1
+            // TODO: continue to next iteration if train->is_threaded
             // TODO: lock train mutex
-            if (!train->thread_started && train_clock >= train->load_time) {
+            if (!train->is_threaded && train_clock >= train->load_time) {
                 int status = pthread_create(&train->thread, NULL, train_thread_routine, train);
                 // TODO: error handle thread creation
-                train->thread_started = 1;
+                train->is_threaded = true;
                 // TODO: lock shared queue mutex
                 enqueue(train, &queues)
                 // TODO: signal sts that trains available.
@@ -181,32 +181,32 @@ void *train_thread_routine(void *arg) {
 ```
 
 ```c
-train_t get_priority(priority_queue_t *westbound_queue, priority_queue_t *eastbound_queue) {
+train_t *get_priority(queues_t *queues) {
     // Static variables: Only STS thread accesses -> thread safe
-    static direction_t last_direction = EAST // Initial direction -> westbound priority
+    static direction_t last_direction = EAST; // Initial direction -> westbound priority
     static int westbound_count = 0;
-
+    
+    priority_queue_t *westbound_queue = &queues->westbound;
+    priority_queue_t *eastbound_queue = &queues->eastbound;
     train_t *wb_train = (westbound_queue->size > 0) ? peek(westbound_queue) : NULL;
     train_t *eb_train = (eastbound_queue->size > 0) ? peek(eastbound_queue) : NULL;
-    train_t * p_train = NULL; // priority train
+    train_t *p_train = NULL; // priority train
     
     // No trains available
-    if(wb_train == NULL && eb_train == NULL)
+    if(!wb_train && !eb_train)
         return NULL;
 
-    // Avoid starvation
+    // Avoid Eastbound starvation
     if(westbound_count >= 2) {
-        westbound_count = 0;
-        // Try prioritize eastbound train if available
-        p_train = (eastbound_queue->size > 0) ? eb_train : wb_train;
+        westbound_count = 0; 
+        p_train = (eastbound_queue->size > 0) ? eb_train : wb_train;  
     } else {
         // Case 1: one train avaiable
-        if(wb_train != NULL && eb_train == NULL) p_train = wb_train;
-        if(wb_train == NULL && eb_train != NULL) p_train = eb_train;
+        if(wb_train && !eb_train) p_train = wb_train;
+        else if(!wb_train && eb_train) p_train = eb_train;
 
-        
-        if(wb_train != NULL && eb_train != NULL) {
-            // Case 2: Both trains available - different priorities
+        // Case 2: Both trains available - different priorities
+        else if(wb_train && eb_train) {
             if(wb_train->priority == HIGH && eb_train->priority == LOW) 
                 p_train = wb_train;
             else if(wb_train->priority == LOW && eb_train->priority == HIGH) 
@@ -226,7 +226,8 @@ train_t get_priority(priority_queue_t *westbound_queue, priority_queue_t *eastbo
         last_direction = EAST;
         return dequeue(eastbound_queue);
     } else {
-        exit(1);
+        fprintf(stderr, "Error: priority train doesn't match a queue selection\n");
+        return NULL;
     }
 }
 ```
@@ -235,18 +236,18 @@ train_t get_priority(priority_queue_t *westbound_queue, priority_queue_t *eastbo
 Main:
 - `parse_input_file()`: Parses input and initializes train structs.
 - `initialize_queues()`: Sets up both direction queues and their mutexes.
-- `lts_thread_fn()`: Simulates clock and inserts ready trains into queues.
-- `sts_thread_fn()`: Schedules trains fairly and signals them.
-- `train_thread_fn()`: Waits for signal, simulates crossing, and notifies STS.
+- `lts_thread_routine()`: Simulates clock and inserts ready trains into queues.
+- `sts_thread_routine()`: Schedules trains fairly and signals them.
+- `train_thread_routine()`: Waits for signal, simulates crossing, and notifies STS.
 - `join_all_trains()`: Joins any train threads started during simulation.
 
 Priority Queue:
-- `heapify_up()`: Bubble up newly added leaf
-- `heapify_down()`: Bubble down recently swapped leaf to root
-- `swap(x, y)`: Swap two values at indexes
-- `enqueue()`: Add a new element to the queue
-- `dequeue()`: Remove first element from the queue 
-- `peek()`: Look at first element 
+- `heapify_up(queue)`: Bubble up newly added leaf
+- `heapify_down(queue)`: Bubble down recently swapped leaf to root
+- `swap(queue, i, j)`: Swap two values at indexes
+- `enqueue(queue)`: Add a new element to the queue
+- `dequeue(queue)`: Remove first element from the queue 
+- `peek(queue)`: Look at first element 
 
     **Prioritize by**: load_time -> train ID
 
