@@ -1,4 +1,4 @@
-
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -7,6 +7,7 @@
 #include "utils.h"
 #include "queue.h"
 #include "thread_routines.h"
+
 
 
 train_list_t *parse_input_file(FILE *file, train_list_t *train_list) {
@@ -71,8 +72,6 @@ train_list_t *parse_input_file(FILE *file, train_list_t *train_list) {
 
 
 
-
-
 int main(int argc, char *argv[]) {
     if(argc < 2) {
         fprintf(stderr, "Usage: %s <input_file>\n", argv[0]);
@@ -90,57 +89,36 @@ int main(int argc, char *argv[]) {
     if(valid_parse) {
         queues_t queues;
         initialize_queues(&queues);
-        // lts_args_t lts_args = {
-        //     .train_list = &train_list,
-        //     .queues = &queues
-        // };
-        int count = 0;
-        while(count < train_list.count) {
-            if(train_list.trains[count].heading == WEST)
-                enqueue(&queues.westbound, &train_list.trains[count]);
-            else
-                enqueue(&queues.eastbound, &train_list.trains[count]);
-            count++;
-        }
-        printf("Test peek: %d\n", queues.westbound.heap[0]->id);
 
-        printf("Test get_priority: %d\n", get_priority(&queues)->id);
+        train_clock_t clock;
+        initialize_clock(&clock);
 
-        printf("Westbound queue = {%d", queues.westbound.heap[0]->id);
-            for(int i = 1; i<queues.westbound.size; i++) printf(", %d", queues.westbound.heap[i]->id);
-            printf("}\n");
-        while(dequeue(&queues.westbound)) {
-            printf("Westbound queue = {%d", queues.westbound.heap[0]->id);
-            for(int i = 1; i<queues.westbound.size; i++) printf(", %d", queues.westbound.heap[i]->id);
-            printf("}\n");
-        }
+        routine_args_t routine_args = {
+            .train_list = &train_list,
+            .queues = &queues,
+            .clock = &clock
+        };
 
-        printf("Eastbound queue = {%d", queues.eastbound.heap[0]->id);
-            for(int i = 1; i<queues.eastbound.size; i++) printf(", %d", queues.eastbound.heap[i]->id);
-            printf("}\n");
-        while(dequeue(&queues.eastbound)) {   
-            printf("Eastbound queue = {%d", queues.eastbound.heap[0]->id);
-            for(int i = 1; i<queues.eastbound.size; i++) printf(", %d", queues.eastbound.heap[i]->id);
-            printf("}\n");
-        }
+        pthread_t clock_tid;
+        pthread_create(&clock_tid, NULL, clock_thread_routine, &clock);
 
-        
+        pthread_t LTS_tid; 
+        pthread_create(&LTS_tid, NULL, lts_thread_routine, &routine_args);
 
-        /** TODO: 
-         *  pthread_create(&LTS_tid, NULL, lts_thread_routine, &lts_args);
-         *  pthread_create(&STS_tid, NULL, sts_thread_routine, &queues);
-         *  pthread_join(LTS_tid, NULL);
-         *  pthread_join(STS_tid, NULL);
-         *  join_all_trains();
-         */
+        pthread_t STS_tid;
+        pthread_create(&STS_tid, NULL, sts_thread_routine, &routine_args);
+
+        pthread_join(LTS_tid, NULL);
+        pthread_join(STS_tid, NULL);
+
+        join_all_trains(&train_list);
+
     }else {
         fprintf(stderr, "Failed to parse file\n");
         fclose(file);
         return EXIT_FAILURE;
     }
-
     fclose(file);
-    
 
     return EXIT_SUCCESS;
 }

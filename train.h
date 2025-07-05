@@ -36,4 +36,9 @@ typedef struct {
     int count;                  // Number of trains currently in the list.
 } train_list_t;
 
+typedef struct {
+    long time;
+    pthread_mutex_t mutex;
+} train_clock_t;
+
 #endif // TRAIN_H

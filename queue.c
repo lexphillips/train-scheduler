@@ -1,16 +1,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "queue.h"
+#include "utils.h"
 
 
-void enqueue(priority_queue_t *queue, train_t *train) {
+int enqueue(priority_queue_t *queue, train_t *train) {
     if(queue->size >= MAX_TRAINS) {
-        fprintf(stderr, "Enqueue limit: %d\n", MAX_TRAINS);
-        exit(1);
+        safe_fprintf(stderr, "Enqueue limit: %d\n", MAX_TRAINS);
+        return -1;
     }
     queue->heap[queue->size] = train;
     heapify_up(queue, queue->size);
     queue->size++;
+    return 0;
 }
 
 
@@ -23,11 +25,12 @@ train_t *dequeue(priority_queue_t *queue) {
         swap(&queue->heap[0], &queue->heap[queue->size]);
         heapify_down(queue, 0);
     }
-    return queue->size > 0 ? priority_train : NULL;
+    return priority_train;
 }
 
 
 train_t *peek(priority_queue_t *queue) {
+    if (queue->size == 0) return NULL;
     return queue->heap[0];
 }
 
@@ -125,16 +128,29 @@ train_t *get_priority(queues_t *queues) {
         }
     }
     
-    if(p_train->id == peek(westbound_queue)->id) {
+    if (!p_train) {
+        safe_fprintf(stderr, "get_priority(): p_train is NULL.\n");
+        return NULL;
+    }
+
+    train_t *wb_peek = peek(westbound_queue);
+    train_t *eb_peek = peek(eastbound_queue);
+
+    if (wb_peek && p_train->id == wb_peek->id) {
         westbound_count++;
         last_direction = WEST;
         return dequeue(westbound_queue);
-    }else if(p_train->id == peek(eastbound_queue)->id) {
+    } else if (eb_peek && p_train->id == eb_peek->id) {
         westbound_count = 0;
         last_direction = EAST;
         return dequeue(eastbound_queue);
     } else {
-        fprintf(stderr, "Error: priority train doesn't match a queue selection\n");
+        safe_fprintf(stderr, "Error: priority train doesn't match a queue selection (id=%d)\n", p_train->id);
         return NULL;
     }
+}
+
+
+bool are_empty(queues_t *queues) {
+        return (queues->westbound.size == 0 && queues->eastbound.size == 0);
 }
