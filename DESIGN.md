@@ -2,34 +2,46 @@
 
 ## Thread Roles and Locking Responsibilities
 
-### LTS
-- Uses `access_mutex` to insert trains into queues
-- Locks each train’s `mutex` during thread creation
-- Updates `has_trains` using `status_mutex` and signals STS via `loaded_cond`
+### Clock
+- Advances simulation time by 10ms per tick via a dedicated thread
+- Signals tick boundary using `tick_cond` immediately after updating `clock->time`
+- Uses `clock->mutex` to guard time access
+- Uses `clock_stop()` to terminate safely before thread join
 
-### STS
-- Waits on `loaded_cond` via `status_mutex`
-- Locks `access_mutex` to dequeue priority train
-- Locks train `mutex` to schedule and wait for crossing completion
+### LTS (Long-Term Scheduler)
+- Continuously checks `clock->time` to thread trains when `load_time` is reached
+- Locks each train’s `mutex` during thread creation
+- Uses `access_mutex` to insert trains into the appropriate priority queue
+- Updates `has_trains` using `status_mutex` and signals STS via `loaded_cond`
+- Does **not** directly interact with `tick_cond` or `complete_tick`
+
+### STS (Short-Term Scheduler)
+- Waits on `loaded_cond` via `status_mutex` to detect new train arrivals
+- Waits on `tick_cond` via `tick_mutex` to ensure LTS has finished processing for the current tick
+- Uses `access_mutex` to dequeue the next eligible train
+- Locks the target train's `mutex` to signal its crossing and wait for completion
 
 ## Train Thread Lifecycle
 
-- Thread is launched by LTS when `load_time` is met
-- Immediately blocks on its own `cond` until STS schedules it
+- Spawned by LTS when `clock->time ≥ load_time`
+- Immediately blocks on its own `cond` until STS signals it
 - Simulates crossing using `sleep_ms(crossing_time * 10)`
-- Signals STS when `has_crossed = true`
+- Waits until `clock->time ≥ load_time + crossing_time`
+- Sets `has_crossed = true` and signals STS before exiting
 
 ## Condition Variable Strategy
 
-- Each train owns its own `mutex` and `cond`
-- All `cond_wait` calls use predicate guards to avoid spurious wakeups
-- Queue-level signaling uses `loaded_cond` for STS coordination
+- Each train owns its own `mutex` and `cond` for lifecycle control
+- STS waits on `loaded_cond` for train availability
+- STS also waits on `tick_cond` to synchronize with clock ticks
+- All `cond_wait` calls use guarded predicates to avoid spurious wakeups
 
 ## Scheduling Fairness
 
 `get_priority()` ensures directional balance:
-- Static `last_direction` and `westbound_count` guide selection
-- After 2 consecutive westbound picks, Eastbound is favored
+- Uses `last_direction` and `westbound_count` to track scheduling history
+- Favors Eastbound after two consecutive Westbound dispatches
+- If no train has crossed yet, favors Westbound
 
 ## Priority Order
 
@@ -42,44 +54,55 @@
 ## Core Structures
 
 ### `train_t`
-- `heading`, `priority`, `load_time`, `crossing_time`, threading flags
-- Owns `mutex` and `cond` for internal control
+- Contains `heading`, `priority`, `load_time`, `crossing_time`, and threading flags
+- Owns a dedicated `mutex` and `cond` for internal synchronization
+- Tracks whether it has been threaded and whether it has crossed
 
 ### `train_list_t`
 - Fixed-size array of `train_t`
-- Count tracked with `train_list.count`
+- Number of active trains stored in `train_list.count`
 
 ### `priority_queue_t`
-- Min-heap of train pointers based on scheduling priority
+- Min-heap of train pointers ordered according to priority rules
+- Separate queues for Eastbound and Westbound trains
 
 ### `queues_t`
-- Contains east/west queues and shared mutexes for access and status
+- Contains both `eastbound` and `westbound` priority queues
+- Synchronizes queue access with `access_mutex`
+- Signals availability via `status_mutex` and `loaded_cond`
+
+### `train_clock_t`
+- Global simulation clock incremented in 10ms ticks
+- Protects time reads/writes with `mutex`
+- Coordinates STS timing via `tick_cond` and `complete_tick`
+- Terminated safely using `clock_stop()`
 
 ### `scheduler_thread_args_t`
-- Packs `train_list`, `queues`, and `clock` for thread routines
+- Structure bundling `train_list`, `queues`, and `clock`
+- Passed into LTS and STS threads at initialization
 
 ## Function Overview
 
 ### Core
-- `parse_input_file()` — Reads and validates train input
-- `initialize_queues()` — Sets up queues and sync primitives
-- `join_all_trains()` — Waits for each threaded train to finish
+- `parse_input_file()` — Reads and validates train input from file
+- `initialize_queues()` — Initializes queue structures and sync primitives
+- `initialize_clock()` — Initializes clock structure.
+- `join_all_trains()` — Waits for each train thread to complete
+- `clock_stop()` — Signals the clock thread to exit its loop
 
 ### Queue Ops
-- `enqueue()`, `dequeue()`, `peek()` — Min-heap interface
-- `heapify_up()` / `heapify_down()` — Maintains priority structure
-- `is_higher_priority()` — Implements load-time and ID tiebreaker
+- `enqueue()`, `dequeue()`, `peek()` — Priority queue interface
+- `heapify_up()` / `heapify_down()` — Maintains proper ordering
+- `is_higher_priority()` — Applies rules for load time and train ID
 
 ### Utility
-- `safe_fprintf()` — Mutex-protected logging
-- `sleep_ms()` — Interrupt-safe nanosleep wrapper
-- `format_time()` — Formats ticks to readable clock string
+- `safe_fprintf()` — Thread-safe output with mutex-protected streams
+- `sleep_ms()` — Portable nanosleep wrapper for millisecond delays
+- `format_time()` — Converts tick count to HH:MM:SS string
 
 ## Future Extensions
-
 - Reaping thread for asynchronous train cleanup
 - Dynamic train allocation using linked list or vector
-
 
 ---
 > _Documentation supported in part by Microsoft Copilot._  
