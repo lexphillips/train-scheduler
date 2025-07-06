@@ -121,7 +121,9 @@ void swap(train_t **x, train_t **y) {
  * @return true if x has higher priority, false otherwise
  */
 bool is_higher_priority(train_t *x, train_t *y) {
-    if(x->load_time < y->load_time) 
+    if (x->priority > y->priority) 
+        return true;
+    else if(x->load_time < y->load_time) 
         return true;
     else if(x->load_time > y->load_time) 
         return false;
@@ -189,13 +191,13 @@ train_t *get_priority(queues_t *queues) {
         }
     }
     
+    train_t *wb_peek = peek(westbound_queue);
+    train_t *eb_peek = peek(eastbound_queue);
+
     if (!p_train) {
         safe_fprintf(stderr, "get_priority(): p_train is NULL.\n");
         return NULL;
     }
-
-    train_t *wb_peek = peek(westbound_queue);
-    train_t *eb_peek = peek(eastbound_queue);
 
     if (wb_peek && p_train->id == wb_peek->id) {
         westbound_count++;

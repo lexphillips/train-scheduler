@@ -63,4 +63,14 @@ void format_time(char *buffer, size_t size, long ms);
  */
 void initialize_clock(train_clock_t *clock);
 
+/**
+ * @brief Signals the simulation clock thread to stop.
+ *
+ * Updates the control flag in the clock structure to gracefully terminate
+ * the clock thread loop.
+ *
+ * @param clock Pointer to a train_clock_t instance whose thread should be stopped.
+ */
+void clock_stop(train_clock_t *clock); 
+
 #endif // UTILS_H

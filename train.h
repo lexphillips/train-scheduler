@@ -65,10 +65,22 @@ typedef struct {
 /**
  * @struct train_clock_t
  * @brief Shared simulation clock accessed and updated by the clock thread.
+ *
+ * This structure not only tracks simulation time in discrete 10ms ticks, but also
+ * coordinates synchronization between tick-driven subsystems—namely, the Load Train Scheduler (LTS)
+ * and the Schedule Train Scheduler (STS). The secondary mutex and condition variable
+ * enable LTS to signal STS when all trains with matching load time have been processed.
  */
 typedef struct {
-    long time;                   /**< Current time of the simulation (in 10ms ticks) */
-    pthread_mutex_t mutex;       /**< Mutex for synchronizing access to the clock value */
+    long time;                        /**< Current simulation time (in 10ms ticks) */
+    pthread_mutex_t mutex;            /**< Mutex to guard access to the clock's time value */
+
+    volatile bool should_run;         /**< Flag used to terminate the clock thread */
+
+    pthread_mutex_t tick_mutex;       /**< Guards coordination around the current tick boundary */
+    pthread_cond_t tick_cond;         /**< Condition variable to signal STS once LTS completes for this tick */
+    bool complete_tick;               /**< Flag indicating whether LTS has finished processing all eligible trains for the current tick */
+    long last_tick;                   /**< Most recent tick LTS has signaled; used to prevent duplicate STS wakeups */
 } train_clock_t;
 
 #endif // TRAIN_H

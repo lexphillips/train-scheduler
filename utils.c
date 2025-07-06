@@ -104,11 +104,31 @@ void format_time(char *buffer, size_t size, long ticks) {
 /**
  * @brief Initializes the simulation clock.
  *
- * Sets the clock's internal time to zero and initializes its mutex.
+ * Sets the clock's internal time to zero and prepares synchronization primitives.
+ * Also prepares tick-level coordination used to signal between LTS and STS threads.
  *
- * @param clock Pointer to clock structure
+ * @param clock Pointer to train_clock_t structure
  */
 void initialize_clock(train_clock_t *clock) {
     clock->time = 0;
+    clock->complete_tick = false;
+    clock->last_tick = -1;
+    clock->should_run = true;
+
     pthread_mutex_init(&clock->mutex, NULL);
+    pthread_mutex_init(&clock->tick_mutex, NULL);
+    pthread_cond_init(&clock->tick_cond, NULL);
 }
+
+/**
+ * @brief Gracefully stops the simulation clock thread.
+ *
+ * Sets the internal control flag to false, allowing the clock thread to exit its loop.
+ * This function does not force termination but triggers orderly shutdown logic.
+ *
+ * @param clock Pointer to a train_clock_t structure to signal termination.
+ */
+void clock_stop(train_clock_t *clock) {
+    clock->should_run = false;
+}
+

@@ -139,8 +139,11 @@ int main(int argc, char *argv[]) {
 
         pthread_join(LTS_tid, NULL);
         pthread_join(STS_tid, NULL);
-
+        
         join_all_trains(&train_list);
+
+        clock_stop(&clock);
+        pthread_join(clock_tid, NULL);
 
     } else {
         fprintf(stderr, "Failed to parse file\n");

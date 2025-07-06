@@ -8,21 +8,28 @@
 
 
 /**
- * @brief Thread routine that continuously advances the simulation clock.
+ * @brief Thread routine for advancing the simulation clock.
  *
- * Increments the global clock every 10 milliseconds using a shared mutex.
- * Used to simulate passage of time in the railway system.
+ * Advances the shared clock by one tick every 10 milliseconds, updating the
+ * global time and broadcasting a signal to notify scheduler threads of tick completion.
+ * This mechanism drives time-based coordination between the LTS and STS threads.
  *
- * @param arg Pointer to train_clock_t structure
+ * @param arg Pointer to a train_clock_t structure used for synchronization.
  * @return NULL
  */
 void *clock_thread_routine(void *arg) {
     train_clock_t *clock = (train_clock_t*)arg;
-    while (1) {
+    while (clock->should_run) {
         sleep_ms(10);
+
         pthread_mutex_lock(&clock->mutex);
         clock->time++;
         pthread_mutex_unlock(&clock->mutex);
+
+        pthread_mutex_lock(&clock->tick_mutex);
+        clock->complete_tick = true;
+        pthread_cond_broadcast(&clock->tick_cond);
+        pthread_mutex_unlock(&clock->tick_mutex);
     }
     return NULL;
 }
@@ -93,6 +100,7 @@ void *lts_thread_routine(void *arg) {
             }
             pthread_mutex_unlock(&train->mutex);
         }
+        sleep_ms(1);
     }
     return NULL;
 }
@@ -120,6 +128,14 @@ void *sts_thread_routine(void *arg) {
         while(!queues->has_trains) {                    
             pthread_cond_wait(&queues->loaded_cond, &queues->status_mutex);
         }
+        
+        // Wait until LTS has signaled tick completion
+        pthread_mutex_lock(&clock->tick_mutex);
+        while (!clock->complete_tick) {
+            pthread_cond_wait(&clock->tick_cond, &clock->tick_mutex);
+        }
+        clock->complete_tick = false;
+        pthread_mutex_unlock(&clock->tick_mutex);
         
         // Select next priority train to schedule on main track
         pthread_mutex_lock(&queues->access_mutex);        
