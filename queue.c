@@ -3,7 +3,15 @@
 #include "queue.h"
 #include "utils.h"
 
-
+/**
+ * @brief Adds a train to the priority queue.
+ *
+ * Appends a train to the heap and adjusts the structure with heapify-up.
+ *
+ * @param queue Pointer to the priority queue
+ * @param train Train to insert
+ * @return int 0 on success, -1 if queue limit is exceeded
+ */
 int enqueue(priority_queue_t *queue, train_t *train) {
     if(queue->size >= MAX_TRAINS) {
         safe_fprintf(stderr, "Enqueue limit: %d\n", MAX_TRAINS);
@@ -15,7 +23,14 @@ int enqueue(priority_queue_t *queue, train_t *train) {
     return 0;
 }
 
-
+/**
+ * @brief Removes and returns the train with highest priority.
+ *
+ * Pops the root of the heap and reorders remaining elements with heapify-down.
+ *
+ * @param queue Pointer to the priority queue
+ * @return train_t* Pointer to dequeued train or NULL if empty
+ */
 train_t *dequeue(priority_queue_t *queue) {
     if(queue->size == 0) return NULL;
 
@@ -28,12 +43,25 @@ train_t *dequeue(priority_queue_t *queue) {
     return priority_train;
 }
 
-
+/**
+ * @brief Returns the top-priority train without removing it.
+ *
+ * @param queue Pointer to the priority queue
+ * @return train_t* Pointer to highest-priority train or NULL if empty
+ */
 train_t *peek(priority_queue_t *queue) {
     if (queue->size == 0) return NULL;
     return queue->heap[0];
 }
 
+/**
+ * @brief Restores heap order upwards from a given index.
+ *
+ * Used when a train is inserted into the heap.
+ *
+ * @param queue Pointer to the priority queue
+ * @param i Index to begin reordering
+ */
 void heapify_up(priority_queue_t *queue, int i) {
     while(i > 0 && is_higher_priority(queue->heap[i], queue->heap[(i-1) / 2])) {
         int parent = (i-1) / 2;
@@ -42,7 +70,14 @@ void heapify_up(priority_queue_t *queue, int i) {
     }
 }
 
-
+/**
+ * @brief Restores heap order downwards from a given index.
+ *
+ * Used after removal of the root train.
+ *
+ * @param queue Pointer to the priority queue
+ * @param i Index to begin reordering
+ */
 void heapify_down(priority_queue_t *queue, int i) {
     while(1) {
         int left = 2*i + 1;
@@ -64,14 +99,27 @@ void heapify_down(priority_queue_t *queue, int i) {
     }
 }
 
-
+/**
+ * @brief Swaps two train pointers in the heap.
+ *
+ * @param x Pointer to first train pointer
+ * @param y Pointer to second train pointer
+ */
 void swap(train_t **x, train_t **y) {
     train_t *temp = *x;
     *x = *y;
     *y = temp;
 }
 
-
+/**
+ * @brief Compares priority between two trains.
+ *
+ * Priority is determined first by load_time, then by lower train ID as tiebreaker.
+ *
+ * @param x Pointer to first train
+ * @param y Pointer to second train
+ * @return true if x has higher priority, false otherwise
+ */
 bool is_higher_priority(train_t *x, train_t *y) {
     if(x->load_time < y->load_time) 
         return true;
@@ -81,7 +129,13 @@ bool is_higher_priority(train_t *x, train_t *y) {
         return (x->id < y->id);
 }
 
-
+/**
+ * @brief Initializes both directional queues and synchronization primitives.
+ *
+ * Resets queue sizes and sets up mutexes and condition variable.
+ *
+ * @param queues Pointer to queues_t structure
+ */
 void initialize_queues(queues_t *queues) {
     queues->westbound.size = 0;
     queues->eastbound.size = 0;
@@ -91,7 +145,14 @@ void initialize_queues(queues_t *queues) {
     pthread_cond_init(&queues->loaded_cond, NULL);
 }
 
-
+/**
+ * @brief Returns the next train to be scheduled based on queue states.
+ *
+ * Balances heading priorities and prevents starvation of eastbound trains.
+ *
+ * @param queues Pointer to queues_t structure
+ * @return train_t* Selected train or NULL if no trains available
+ */
 train_t *get_priority(queues_t *queues) {
     // Static variables: Only STS thread accesses -> thread safe
     static direction_t last_direction = EAST; // Initial direction -> westbound priority
@@ -150,7 +211,12 @@ train_t *get_priority(queues_t *queues) {
     }
 }
 
-
+/**
+ * @brief Checks whether both directional queues are empty.
+ *
+ * @param queues Pointer to queues_t structure
+ * @return true if both queues are empty, false otherwise
+ */
 bool are_empty(queues_t *queues) {
         return (queues->westbound.size == 0 && queues->eastbound.size == 0);
 }
