@@ -1,0 +1,8 @@
+*
+# Ignore everything except:
+!*.c
+!*.h
+!makefile
+!README.md
+!DESIGN.md
+!.gitignore
